@@ -2,8 +2,18 @@
 
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
+
 import numpy as np
 import pytesseract
+
+# On Windows the UB-Mannheim installer doesn't always end up on PATH;
+# fall back to its default install location.
+if shutil.which("tesseract") is None:
+    _default_windows_install = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+    if _default_windows_install.exists():
+        pytesseract.pytesseract.tesseract_cmd = str(_default_windows_install)
 
 # PSM 4: assume a single column of text of variable sizes — a good fit for
 # receipts, which are one narrow column with mixed font sizes.
