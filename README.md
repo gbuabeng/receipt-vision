@@ -99,6 +99,101 @@ the labelled set. Measured output on 25 synthetic receipts (seed 42):
 └── requirements.txt
 ```
 
+## Architecture
+
+### Component view
+
+```mermaid
+flowchart LR
+    IN[Receipt photo<br/>PNG · JPG] --> PRE
+
+    subgraph PRE["Preprocessing — src/preprocess.py (OpenCV)"]
+        G[Grayscale] --> D[Non-local means denoise]
+        D --> W[Perspective correction<br/>Canny → contour → 4-point warp]
+        W --> UP[Upscale to ~1200px<br/>max 3×]
+        UP --> DS[Deskew<br/>minAreaRect, ±15° cap]
+        DS --> B[Adaptive Gaussian threshold]
+    end
+
+    B --> OCR
+
+    subgraph OCR["OCR — src/ocr.py"]
+        T[Tesseract<br/>OEM 3 · PSM 4 single column]
+    end
+
+    OCR --> EXT
+
+    subgraph EXT["Extraction — src/extract.py"]
+        MER[Merchant heuristic]
+        DT[Date regex<br/>UK · ISO · month names]
+        IT[Line-item parser]
+        TOT[Subtotal · VAT · Total]
+        CHK{Items sum ≈ total?}
+    end
+
+    EXT --> J[(Structured JSON)]
+    J --> UI[Streamlit demo<br/>stage-by-stage view]
+    J --> EV[Evaluation — src/evaluate.py<br/>field accuracy · item F1]
+    SYN[scripts/make_sample_receipts.py<br/>synthetic images + labels] --> EV
+```
+
+### Request flow
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as Streamlit
+    participant PP as preprocess()
+    participant OCR as Tesseract
+    participant EX as extract_receipt()
+
+    User->>UI: Upload receipt photo
+    UI->>PP: image (BGR)
+    PP-->>UI: stages{grayscale, denoised, warped, deskewed, binary}
+    UI->>OCR: binary image
+    OCR-->>UI: cleaned text
+    UI->>EX: text
+    EX-->>UI: Receipt{merchant, date, items, subtotal, vat, total, total_consistent}
+    UI-->>User: Pipeline images, raw OCR, JSON, consistency check
+```
+
+### Architecture decisions
+
+| Concern | Decision | Rationale |
+|---|---|---|
+| Explainability | Every preprocessing stage returned and shown in the UI | Failures can be traced to the exact stage that caused them |
+| Data quality | Total-consistency check on extracted items | Flags likely OCR misses instead of silently returning wrong data |
+| Data scarcity | Synthetic generator with perfect ground truth | Measurable from day one with no data collection or privacy risk |
+| Baseline first | Rule-based extraction before ML layout models | Transparent benchmark that any LayoutLMv3/Donut model must beat |
+| Portability | Tesseract path auto-detected, Windows fallback | Runs on Linux, macOS and Windows without config |
+| Testability | Pure functions per stage; pytest runs without Tesseract | Fast CI with no system dependencies |
+
+### Path to production
+
+The current build is a single-image demo. The target architecture for an expense-automation service:
+
+```mermaid
+flowchart LR
+    App[Mobile / web app] --> API[Upload API]
+    API --> Store[(Object storage<br/>encrypted images)]
+    API --> Q[[Job queue]]
+    Q --> W[CV + OCR workers<br/>autoscaled]
+    W --> M{Confidence high?}
+    M -- yes --> DB[(Expenses DB)]
+    M -- no --> H[Human review queue]
+    H --> DB
+    H -. corrected labels .-> TR[Retraining set<br/>LayoutLMv3 / Donut]
+    DB --> ERP[Accounting / ERP integration]
+```
+
+| Prototype | Production |
+|---|---|
+| Synchronous, one image at a time | Queue-based workers that scale with volume |
+| Rule-based extraction | Fine-tuned layout model with the rules as fallback |
+| Consistency check shown to user | Low-confidence receipts routed to human review |
+| Synthetic evaluation set | Real labelled data growing from review corrections |
+| Local files | Encrypted storage with retention policy (receipts hold personal data) |
+
 ## Design decisions & trade-offs
 
 - **Deskew via `cv2.minAreaRect`** over Hough lines: simpler and robust for
